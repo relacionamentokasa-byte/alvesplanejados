@@ -221,6 +221,10 @@ alvesRouter.post('/propostas/:id/contrato', alvesRoleMiddleware(['ADMIN', 'GESTO
     const contract = await prisma.$transaction(async (tx) => {
       const proposal = await tx.alvesProposal.findUnique({ where: { id: req.params.id }, include: { client: true } });
       if (!proposal) throw Object.assign(new Error('Proposta não encontrada'), { code: 'NOT_FOUND' });
+      if (proposal.status === 'contrato_gerado') {
+        const existingContract = await tx.alvesContract.findFirst({ where: { proposalId: proposal.id }, include: contractInclude });
+        if (existingContract) return existingContract;
+      }
       if (proposal.status !== 'aprovada') throw Object.assign(new Error('Apenas propostas aprovadas podem gerar contrato'), { code: 'INVALID_STATUS' });
       const config = await tx.alvesConfiguration.findUnique({ where: { id: 'default' } });
       const count = await tx.alvesContract.count();

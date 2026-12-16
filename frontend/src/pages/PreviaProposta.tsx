@@ -256,6 +256,16 @@ export const PreviaPropostaPage: React.FC = () => {
             </button>
           )}
 
+          {proposta.status === 'contrato_gerado' && (
+            <button
+              onClick={() => navigate('/contratos')}
+              className="flex items-center space-x-1 px-3.5 py-2 bg-[#C5A265] hover:bg-[#DFC28B] text-[#1B1410] rounded-xl font-bold shadow-gold-glow transition-all"
+            >
+              <FileCheck2 size={14} />
+              <span>Ver Contrato</span>
+            </button>
+          )}
+
           <button
             onClick={() => setModalExclusaoAberto(true)}
             title="Excluir Proposta"
