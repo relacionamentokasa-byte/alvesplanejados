@@ -139,7 +139,7 @@ export const PropostaPublicaPage: React.FC = () => {
       if (propAtualizada) {
         setProposta(propAtualizada);
         setModalAprovarOpen(false);
-        setSucessoMensagem('Proposta Comercial Aprovada com Sucesso! Nossa equipe entrará em contato para os próximos passos da medição e contrato.');
+        setSucessoMensagem('Proposta Comercial Aprovada com Sucesso! O contrato foi gerado automaticamente e nossa equipe entrará em contato para os próximos passos.');
       }
     } catch (error) {
       console.error('Erro ao aprovar proposta:', error);

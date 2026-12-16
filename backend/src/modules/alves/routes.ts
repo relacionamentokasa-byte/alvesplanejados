@@ -88,6 +88,98 @@ const clientInclude = { _count: { select: { proposals: true, contracts: true } }
 const proposalInclude = { client: true };
 const contractInclude = { client: true };
 
+const createContractForProposal = async (tx: any, proposalId: string) => {
+  const proposal = await tx.alvesProposal.findUnique({ where: { id: proposalId }, include: { client: true } });
+  if (!proposal) throw Object.assign(new Error('Proposta não encontrada'), { code: 'NOT_FOUND' });
+  if (proposal.status === 'contrato_gerado') {
+    const existingContract = await tx.alvesContract.findFirst({ where: { proposalId: proposal.id }, include: contractInclude });
+    if (existingContract) return existingContract;
+  }
+  if (proposal.status !== 'aprovada') throw Object.assign(new Error('Apenas propostas aprovadas podem gerar contrato'), { code: 'INVALID_STATUS' });
+
+  const config = await tx.alvesConfiguration.findUnique({ where: { id: 'default' } });
+  const count = await tx.alvesContract.count();
+  const year = new Date().getFullYear();
+  const payment = proposal.commercialConditions as any;
+  const paymentTerms = payment.formaPagamento === 'a_vista'
+    ? `Pagamento integral à vista no valor de R$ ${Number(payment.valorFinal || 0).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}.`
+    : `${payment.quantidadeParcelas || 0}x parcelas mensais, sendo entrada de R$ ${Number(payment.entrada || 0).toLocaleString('pt-BR', { minimumFractionDigits: 2 })} e saldo parcelado.`;
+  const contract = await tx.alvesContract.create({
+    data: {
+      number: `CTR-${year}-${String(count + 1).padStart(3, '0')}`,
+      proposalId: proposal.id,
+      proposalNumber: proposal.number,
+      proposalVersion: proposal.version,
+      clientId: proposal.clientId,
+      projectName: proposal.projectName,
+      workAddress: proposal.workAddress,
+      totalValue: Number(payment.valorFinal || 0),
+      paymentTerms,
+      deliveryDays: Number(payment.prazoExecucaoDias || 45),
+      warrantyMonths: Number(payment.garantiaMeses || 60),
+      clauses: config?.standardClauses || [],
+      publicToken: randomBytes(24).toString('hex')
+    },
+    include: contractInclude
+  });
+  await tx.alvesProposal.update({ where: { id: proposal.id }, data: { status: 'contrato_gerado' } });
+
+  const total = Number(payment.valorFinal || 0);
+  const today = new Date();
+  if (payment.formaPagamento === 'a_vista') {
+    await tx.alvesFinancialEntry.create({
+      data: {
+        contractId: contract.id,
+        clientId: proposal.clientId,
+        clientName: proposal.client.name,
+        description: `Pagamento integral à vista - ${proposal.projectName}`,
+        amount: total,
+        dueDate: today,
+        status: 'pendente',
+        paymentMethod: payment.tipoPagamento || 'pix'
+      }
+    });
+  } else {
+    const qtdParcelas = Math.max(1, Number(payment.quantidadeParcelas || 1));
+    const entrada = Number(payment.entrada || 0);
+    const saldo = total - entrada;
+    if (entrada > 0) {
+      await tx.alvesFinancialEntry.create({
+        data: {
+          contractId: contract.id,
+          clientId: proposal.clientId,
+          clientName: proposal.client.name,
+          description: `Entrada (Sinal do Projeto) - ${proposal.projectName}`,
+          amount: entrada,
+          dueDate: today,
+          status: 'pendente',
+          paymentMethod: 'pix'
+        }
+      });
+    }
+    if (saldo > 0) {
+      const valorParcela = Number((saldo / qtdParcelas).toFixed(2));
+      for (let i = 1; i <= qtdParcelas; i++) {
+        const vencimento = new Date();
+        vencimento.setMonth(vencimento.getMonth() + i);
+        await tx.alvesFinancialEntry.create({
+          data: {
+            contractId: contract.id,
+            clientId: proposal.clientId,
+            clientName: proposal.client.name,
+            description: `Parcela ${i}/${qtdParcelas} - ${proposal.projectName}`,
+            amount: valorParcela,
+            dueDate: vencimento,
+            status: 'pendente',
+            paymentMethod: 'boleto'
+          }
+        });
+      }
+    }
+  }
+  return contract;
+};
+
 alvesRouter.use(alvesAuthMiddleware);
 
 alvesRouter.get('/clientes', async (_req, res) => {
@@ -539,16 +631,20 @@ publicAlvesRouter.get('/propostas/:token', async (req, res) => {
 publicAlvesRouter.post('/propostas/:token/aprovar', async (req, res) => {
   try {
     const input = z.object({ aprovadoPor: z.string().optional(), observacao: z.string().max(2000).optional() }).parse(req.body);
-    const proposal = await prisma.$transaction(async (tx) => {
+    const result = await prisma.$transaction(async (tx) => {
       const current = await tx.alvesProposal.findUnique({ where: { publicToken: req.params.token }, include: proposalInclude });
       if (!current) throw Object.assign(new Error('Proposta não encontrada'), { code: 'NOT_FOUND' });
       if (current.expirationDate < new Date()) throw Object.assign(new Error('Esta proposta expirou'), { code: 'EXPIRED' });
       if (!['enviada', 'solicitou_ajuste', 'rascunho'].includes(current.status)) throw Object.assign(new Error('Esta proposta não pode ser aprovada no estado atual'), { code: 'INVALID_STATUS' });
       const approval = { aprovadoEm: new Date().toISOString(), aprovadoPor: input.aprovadoPor?.trim() || current.client.name, ip: req.ip, versaoAprovada: current.version, observacaoCliente: input.observacao, status: 'aprovada' };
-      return tx.alvesProposal.update({ where: { id: current.id }, data: { status: 'aprovada', approval }, include: proposalInclude });
+      await tx.alvesProposal.update({ where: { id: current.id }, data: { status: 'aprovada', approval } });
+      const contract = await createContractForProposal(tx, current.id);
+      const proposal = await tx.alvesProposal.findUnique({ where: { id: current.id }, include: proposalInclude });
+      return { proposal, contract };
     });
-    await createAuditLog({ action: 'STATUS_CHANGE', entity: 'ALVES_PROPOSAL', entityId: proposal.id, details: { status: 'aprovada' }, ipAddress: req.ip });
-    return res.json({ proposta: serializeProposal(proposal) });
+    if (!result.proposal) throw Object.assign(new Error('Proposta não encontrada'), { code: 'NOT_FOUND' });
+    await createAuditLog({ action: 'STATUS_CHANGE', entity: 'ALVES_PROPOSAL', entityId: result.proposal.id, details: { status: 'contrato_gerado', contractId: result.contract.id }, ipAddress: req.ip });
+    return res.json({ proposta: serializeProposal(result.proposal), contrato: serializeContract(result.contract) });
   } catch (err: any) {
     if (err instanceof z.ZodError) return res.status(400).json({ error: err.errors[0].message });
     if (err?.code === 'NOT_FOUND') return res.status(404).json({ error: err.message });
