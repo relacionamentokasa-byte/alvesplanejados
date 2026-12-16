@@ -310,87 +310,12 @@ alvesRouter.delete('/propostas/:id', alvesRoleMiddleware(['ADMIN', 'GESTOR']), a
 
 alvesRouter.post('/propostas/:id/contrato', alvesRoleMiddleware(['ADMIN', 'GESTOR']), async (req, res) => {
   try {
-    const contract = await prisma.$transaction(async (tx) => {
-      const proposal = await tx.alvesProposal.findUnique({ where: { id: req.params.id }, include: { client: true } });
-      if (!proposal) throw Object.assign(new Error('Proposta não encontrada'), { code: 'NOT_FOUND' });
-      if (proposal.status === 'contrato_gerado') {
-        const existingContract = await tx.alvesContract.findFirst({ where: { proposalId: proposal.id }, include: contractInclude });
-        if (existingContract) return existingContract;
-      }
-      if (proposal.status !== 'aprovada') throw Object.assign(new Error('Apenas propostas aprovadas podem gerar contrato'), { code: 'INVALID_STATUS' });
-      const config = await tx.alvesConfiguration.findUnique({ where: { id: 'default' } });
-      const count = await tx.alvesContract.count();
-      const year = new Date().getFullYear();
-      const payment = proposal.commercialConditions as any;
-      const paymentTerms = payment.formaPagamento === 'a_vista' ? `Pagamento integral à vista no valor de R$ ${Number(payment.valorFinal || 0).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}.` : `${payment.quantidadeParcelas || 0}x parcelas mensais, sendo entrada de R$ ${Number(payment.entrada || 0).toLocaleString('pt-BR', { minimumFractionDigits: 2 })} e saldo parcelado.`;
-      const result = await tx.alvesContract.create({ data: { number: `CTR-${year}-${String(count + 1).padStart(3, '0')}`, proposalId: proposal.id, proposalNumber: proposal.number, proposalVersion: proposal.version, clientId: proposal.clientId, projectName: proposal.projectName, workAddress: proposal.workAddress, totalValue: Number(payment.valorFinal || 0), paymentTerms, deliveryDays: Number(payment.prazoExecucaoDias || 45), warrantyMonths: Number(payment.garantiaMeses || 60), clauses: config?.standardClauses || [], publicToken: randomBytes(24).toString('hex') }, include: contractInclude });
-      await tx.alvesProposal.update({ where: { id: proposal.id }, data: { status: 'contrato_gerado' } });
-
-      // Gerar automaticamente as parcelas financeiras a receber para a marcenaria
-      const total = Number(payment.valorFinal || 0);
-      const isAVista = payment.formaPagamento === 'a_vista';
-      const today = new Date();
-
-      if (isAVista) {
-        await tx.alvesFinancialEntry.create({
-          data: {
-            contractId: result.id,
-            clientId: proposal.clientId,
-            clientName: proposal.client.name,
-            description: `Pagamento integral à vista - ${proposal.projectName}`,
-            amount: total,
-            dueDate: today,
-            status: 'pendente',
-            paymentMethod: payment.tipoPagamento || 'pix'
-          }
-        });
-      } else {
-        const qtdParcelas = Math.max(1, Number(payment.quantidadeParcelas || 1));
-        const entrada = Number(payment.entrada || 0);
-        const saldo = total - entrada;
-
-        if (entrada > 0) {
-          await tx.alvesFinancialEntry.create({
-            data: {
-              contractId: result.id,
-              clientId: proposal.clientId,
-              clientName: proposal.client.name,
-              description: `Entrada (Sinal do Projeto) - ${proposal.projectName}`,
-              amount: entrada,
-              dueDate: today,
-              status: 'pendente',
-              paymentMethod: 'pix'
-            }
-          });
-        }
-
-        if (saldo > 0 && qtdParcelas > 0) {
-          const valorParcela = Number((saldo / qtdParcelas).toFixed(2));
-          for (let i = 1; i <= qtdParcelas; i++) {
-            const vencimento = new Date();
-            vencimento.setMonth(vencimento.getMonth() + i);
-            await tx.alvesFinancialEntry.create({
-              data: {
-                contractId: result.id,
-                clientId: proposal.clientId,
-                clientName: proposal.client.name,
-                description: `Parcela ${i}/${qtdParcelas} - ${proposal.projectName}`,
-                amount: valorParcela,
-                dueDate: vencimento,
-                status: 'pendente',
-                paymentMethod: 'boleto'
-              }
-            });
-          }
-        }
-      }
-
-      return result;
-    });
+    const contract = await prisma.$transaction((tx) => createContractForProposal(tx, req.params.id));
     await createAuditLog({ alvesUser: req.alvesUser, action: 'CREATE', entity: 'ALVES_CONTRACT', entityId: contract.id, details: { proposalId: contract.proposalId }, ipAddress: req.ip });
     return res.status(201).json({ contrato: serializeContract(contract) });
   } catch (err: any) {
     if (err?.code === 'NOT_FOUND' || err?.code === 'INVALID_STATUS') return res.status(400).json({ error: err.message });
+    console.error('Erro ao gerar contrato:', err);
     return res.status(500).json({ error: 'Erro ao gerar contrato' });
   }
 });

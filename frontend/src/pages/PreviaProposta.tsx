@@ -143,9 +143,9 @@ export const PreviaPropostaPage: React.FC = () => {
     try {
       await AlvesStore.gerarContratoDeProposta(proposta.id);
       navigate('/contratos');
-    } catch (error) {
+    } catch (error: any) {
       console.error('Erro ao gerar contrato:', error);
-      alert('Não foi possível gerar o contrato desta proposta.');
+      alert(error?.message || 'Não foi possível gerar o contrato desta proposta.');
     }
   };
 
