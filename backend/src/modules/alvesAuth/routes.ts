@@ -33,11 +33,8 @@ alvesAuthRouter.post('/login', async (req: Request, res: Response) => {
   } catch (err: any) {
     if (err instanceof z.ZodError) return res.status(400).json({ error: err.errors[0].message });
     console.error('Erro detalhado no login Alves:', err);
-    const errorDetails = process.env.NODE_ENV === 'production' && !err?.message?.includes('prisma')
-      ? err?.message
-      : 'Erro de conexão com o banco de dados ou autenticação.';
     return res.status(500).json({
-      error: `Erro interno ao autenticar área Alves: ${err?.message || 'desconhecido'}`
+      error: 'Não foi possível autenticar agora. Verifique a conexão com o banco de dados.'
     });
   }
 });
