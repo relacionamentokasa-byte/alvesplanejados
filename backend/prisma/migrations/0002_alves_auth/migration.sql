@@ -1,3 +1,18 @@
+CREATE TABLE IF NOT EXISTS "audit_logs" (
+  "id" TEXT NOT NULL,
+  "userId" TEXT,
+  "userName" TEXT,
+  "userEmail" TEXT,
+  "userRole" TEXT,
+  "action" TEXT NOT NULL,
+  "entity" TEXT NOT NULL,
+  "entityId" TEXT NOT NULL,
+  "details" TEXT,
+  "ipAddress" TEXT,
+  "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  CONSTRAINT "audit_logs_pkey" PRIMARY KEY ("id")
+);
+
 CREATE TABLE IF NOT EXISTS "alves_users" (
   "id" TEXT NOT NULL,
   "name" TEXT NOT NULL,
